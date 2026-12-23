@@ -44,8 +44,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scrape-only", action="store_true", help="write Markdown, skip the upload")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # Libraries log every HTTP request at INFO, which would bury the counts.
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
+    for name in ("main", "kb"):
+        logging.getLogger(name).setLevel(logging.INFO)
 
     api_key = os.getenv("API_KEY") or os.getenv("OPENAI_API_KEY")
     if not api_key and not args.scrape_only:
