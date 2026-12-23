@@ -1,0 +1,37 @@
+name: Daily sync
+
+on:
+  schedule:
+    - cron: "17 1 * * *" # 01:17 UTC = 08:17 in Vietnam
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: daily-sync # Two overlapping runs would upload the same delta twice.
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t main.py .
+      - name: Scrape and upload the delta
+        shell: bash # Enables pipefail, so a failed run is not hidden by tee.
+        env:
+          API_KEY: ${{ secrets.API_KEY }}
+        run: |
+          mkdir -p runs articles
+          docker run --rm -e API_KEY -v "$PWD/runs:/app/runs" -v "$PWD/articles:/app/articles" main.py | tee runs/last_run.log
+      - name: Publish the log
+        if: always()
+        run: |
+          { echo '```'; cat runs/last_run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: last-run
+          path: |
+            runs/
+            articles/
