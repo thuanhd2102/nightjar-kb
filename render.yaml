@@ -1,0 +1,14 @@
+# Render Blueprint for the public chat page. The daily sync runs on GitHub Actions.
+services:
+  - type: web
+    name: nightjar-kb
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerCommand: python chat.py
+    healthCheckPath: /
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: API_KEY
+        sync: false # Render asks for it; the key never enters the repo.

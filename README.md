@@ -21,7 +21,7 @@ docker run --rm main.py sh -c "pip install -q pytest && python -m pytest -q"
 
 To keep the Markdown, add `-v "$PWD/articles:/app/articles"`. Without Docker: `pip install -r requirements.txt`, set `API_KEY`, then `python main.py` (`--scrape-only` skips the upload).
 
-**Chat page:** `docker run --rm -p 127.0.0.1:8000:8000 -e HOST=0.0.0.0 --env-file .env main.py python chat.py`, then open http://localhost:8000. It has no login, so keep it local.
+**Chat page:** `docker run --rm -p 127.0.0.1:8000:8000 -e HOST=0.0.0.0 --env-file .env main.py python chat.py`, then open http://localhost:8000. `render.yaml` deploys the same page to Render. Questions are limited to 5 per minute per visitor and 200 per day.
 
 ## How it works
 
@@ -40,6 +40,6 @@ GitHub Actions runs the container every day at 01:17 UTC ([workflow](.github/wor
 
 ## Sample answer
 
-The local chat page, answering from the uploaded articles:
+The chat page, answering from the uploaded articles:
 
 ![Assistant answering "How do I add a YouTube video?" with cited URLs](docs/screenshot.png)
