@@ -20,6 +20,16 @@ SYSTEM_PROMPT = Path(__file__).parent.parent / "system_prompt.txt"
 MODELS = [("gemini-3.5-flash-lite", "high", 10), ("gemini-3.1-flash-lite", "low", 30)]
 # Gemini's free tier allows 15 requests a minute per model; stay a little below it.
 CALLS_PER_MINUTE = 12
+# Guesses the visitor's next question. Suggestions may use only half of the model's calls,
+# because the same model is the fallback for real answers.
+SUGGEST_MODEL, SUGGEST_SHARE, SUGGEST_SECONDS = "gemini-3.1-flash-lite", 0.5, 10
+SUGGEST_PROMPT = """A visitor to the OptiSigns help center asked the question below and got the answer below.
+Write the one question about OptiSigns they are most likely to ask next. Write it in their words and
+language, at most 10 words, and do not repeat their question. Reply with the question only.
+
+Question: {question}
+
+Answer: {answer}"""
 # Gemini announces each step it starts; these are the ones worth showing.
 STATUSES = {"file_search_call": "searching", "file_search_result": "reading"}
 
@@ -40,12 +50,13 @@ class CallBudget:
         self.calls: dict[str, deque[float]] = {}
         self.lock = threading.Lock()
 
-    def take(self, model: str) -> bool:
+    def take(self, model: str, share: float = 1) -> bool:
+        """Count one call, or return False when this share of the minute's calls is used."""
         with self.lock:
             now, calls = self.clock(), self.calls.setdefault(model, deque())
             while calls and calls[0] <= now - 60:
                 calls.popleft()
-            if len(calls) >= self.per_minute:
+            if len(calls) >= int(self.per_minute * share):
                 return False
             calls.append(now)
             return True
@@ -68,7 +79,8 @@ class Assistant:
         raise RuntimeError("no answer")
 
     def stream(self, question: str, previous_id: str | None = None) -> Iterator[dict]:
-        """Yield progress as it happens: status, text and restart events, then one done event."""
+        """Yield progress as it happens: status, text and restart events, then one done event,
+        then a suggestion for the next question if there is one."""
         if GREETING.fullmatch(question.strip()):
             yield _done(GREETING_REPLY, previous_id)  # No search needed, so answer at once.
             return
@@ -76,6 +88,7 @@ class Assistant:
         cached = None if previous_id else self.cache.get(question)
         if cached:
             yield _done(*cached)
+            yield from self._suggest(question, cached[0])
             return
         tried = False
         for model, thinking, silence in MODELS:
@@ -87,6 +100,7 @@ class Assistant:
                     if event["type"] == "done" and not previous_id:
                         self.cache.set(question, event["answer"], event["id"])
                     yield event
+                yield from self._suggest(question, event["answer"])
                 return
             except Exception as error:
                 log.warning("%s failed: %s", model, error)
@@ -94,6 +108,31 @@ class Assistant:
         if not tried:
             raise Busy
         raise RuntimeError("no model could answer")
+
+    def _suggest(self, question: str, answer: str) -> Iterator[dict]:
+        """A bonus after the answer, so any problem just means no suggestion."""
+        key = f"next question after: {question}\n{answer}"
+        saved = self.cache.get(key)
+        if saved:
+            yield {"type": "suggestion", "text": saved[0]}
+            return
+        if not self.budget.take(SUGGEST_MODEL, SUGGEST_SHARE):
+            return
+        try:
+            reply = next(_stop_when_silent(lambda: iter([self.client.interactions.create(
+                model=SUGGEST_MODEL,
+                generation_config={"thinking_level": "low"},
+                input=SUGGEST_PROMPT.format(question=question, answer=answer),
+                timeout=SUGGEST_SECONDS,
+                store=False,
+            )]), SUGGEST_SECONDS))
+            text = reply.output_text.strip()
+        except Exception as error:
+            log.warning("No suggestion: %s", error)
+            return
+        if text and len(text) <= 120 and "\n" not in text:
+            self.cache.set(key, text, "")
+            yield {"type": "suggestion", "text": text}
 
     def _generate(self, question, previous_id, model, thinking, silence) -> Iterator[dict]:
         extra = {"previous_interaction_id": previous_id} if previous_id else {}

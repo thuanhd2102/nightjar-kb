@@ -108,6 +108,25 @@ def test_full_quota_moves_to_the_second_model_then_refuses(assistant):
     assert assistant.ask("Four") == ("Yes", "id")
 
 
+def test_suggests_the_next_question_after_the_answer(assistant):
+    assistant.client.interactions.create.side_effect = [answer("Yes", "id-1"), NS(output_text=" What next? \n")]
+    events = list(assistant.stream("Question"))
+    assert [event["type"] for event in events[-2:]] == ["done", "suggestion"]
+    assert events[-1]["text"] == "What next?"
+
+
+@pytest.mark.parametrize("text", ["", "x" * 121, "One?\nTwo?"])
+def test_unusable_suggestions_are_dropped(assistant, text):
+    assistant.client.interactions.create.side_effect = [answer("Yes", "id-1"), NS(output_text=text)]
+    assert list(assistant.stream("Question"))[-1]["type"] == "done"
+
+
+def test_suggestions_leave_calls_for_real_answers():
+    budget = CallBudget(4)
+    assert [budget.take("m", 0.5) for _ in range(3)] == [True, True, False]
+    assert [budget.take("m") for _ in range(3)] == [True, True, False]
+
+
 def test_inline_links_become_citation_lines():
     assert with_citations(f"See [A]({URL}) or [A]({URL}).") == f"See [A]({URL}) or [A]({URL}).\n\nArticle URL: {URL}"
 
