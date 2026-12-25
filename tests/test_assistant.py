@@ -1,11 +1,22 @@
+import time
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
 
 import pytest
 
+import kb.assistant
 from kb.assistant import GREETING_REPLY, Assistant, with_citations
 
 URL = "https://support.optisigns.com/hc/en-us/articles/1-A"
+
+
+
+def answer(text, answer_id):
+    """The events Gemini streams for one answer."""
+    return [NS(event_type="step.start", step=NS(type="file_search_call")),
+            NS(event_type="step.start", step=NS(type="file_search_result")),
+            NS(event_type="step.delta", delta=NS(type="text", text=text)),
+            NS(event_type="interaction.completed", interaction=NS(id=answer_id))]
 
 
 @pytest.fixture
@@ -22,12 +33,12 @@ def test_greeting_is_answered_without_the_model(assistant):
 
 
 def test_greeting_with_a_question_reaches_the_model(assistant):
-    assistant.client.interactions.create.return_value = NS(output_text="Yes", id="id-1")
+    assistant.client.interactions.create.return_value = answer("Yes", "id-1")
     assert assistant.ask("Hi, how do I pair a screen?") == ("Yes", "id-1")
 
 
 def test_second_model_answers_when_the_first_fails(assistant):
-    assistant.client.interactions.create.side_effect = [RuntimeError("503"), NS(output_text="Yes", id="id-2")]
+    assistant.client.interactions.create.side_effect = [RuntimeError("503"), answer("Yes", "id-2")]
     assert assistant.ask("Question", "id-1") == ("Yes", "id-2")
     calls = assistant.client.interactions.create.call_args_list
     assert calls[0].kwargs["model"] != calls[1].kwargs["model"]
@@ -41,7 +52,7 @@ def test_cached_answer_skips_the_model(assistant):
 
 
 def test_only_opening_questions_are_cached(assistant):
-    assistant.client.interactions.create.return_value = NS(output_text="Yes", id="id-2")
+    assistant.client.interactions.create.return_value = answer("Yes", "id-2")
     assistant.ask("Follow-up", "id-1")
     assistant.cache.get.assert_not_called()
     assistant.cache.set.assert_not_called()
@@ -53,6 +64,32 @@ def test_raises_when_every_model_fails(assistant):
     assistant.client.interactions.create.side_effect = RuntimeError("503")
     with pytest.raises(RuntimeError):
         assistant.ask("Question")
+
+
+def test_stream_reports_real_steps_in_order(assistant):
+    assistant.client.interactions.create.return_value = answer("Yes", "id-1")
+    assert list(assistant.stream("Question")) == [
+        {"type": "status", "status": "searching"}, {"type": "status", "status": "reading"},
+        {"type": "text", "text": "Yes"}, {"type": "done", "answer": "Yes", "id": "id-1"}]
+
+
+def test_cut_off_answer_restarts_with_the_second_model(assistant):
+    assistant.client.interactions.create.side_effect = [answer("Ye", "x")[:-1], answer("Yes", "id-2")]
+    types = [event["type"] for event in assistant.stream("Question")]
+    assert types == ["status", "status", "text", "restart", "status", "status", "text", "done"]
+    assistant.cache.set.assert_called_once_with("Question", "Yes", "id-2")
+
+
+def test_silent_model_is_replaced(assistant, monkeypatch):
+    monkeypatch.setattr(kb.assistant, "MODELS", [("slow", "low", 0.05), ("fast", "low", 5)])
+
+    def create(model, **_):
+        if model == "slow":
+            time.sleep(1)
+        return answer("Yes", model)
+
+    assistant.client.interactions.create.side_effect = create
+    assert assistant.ask("Question") == ("Yes", "fast")
 
 
 def test_inline_links_become_citation_lines():

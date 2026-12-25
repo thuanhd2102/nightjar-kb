@@ -75,12 +75,27 @@ def make_handler(assistant, limiter: RateLimiter) -> type[BaseHTTPRequestHandler
             refusal = limiter.check(visitor)
             if refusal:
                 return self._json(429, {"error": refusal})
+            self._stream(assistant.stream(question, previous_id))
+
+        def _stream(self, events) -> None:
+            """Send one JSON object per line, each as soon as it is ready."""
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("X-Accel-Buffering", "no")  # Ask proxies not to hold lines back.
+            self.end_headers()
             try:
-                answer, answer_id = assistant.ask(question, previous_id)
+                for event in events:
+                    self._line(event)
+            except ConnectionError:
+                pass  # The visitor closed the page.
             except Exception:
                 log.exception("Question failed")
-                return self._json(502, {"error": "The assistant could not answer. Please try again."})
-            self._json(200, {"answer": answer, "id": answer_id})
+                self._line({"type": "error", "error": "The assistant could not answer. Please try again."})
+
+        def _line(self, event: dict) -> None:
+            self.wfile.write(json.dumps(event).encode() + b"\n")
+            self.wfile.flush()
 
         def _json(self, status: int, data: dict) -> None:
             self._send(status, "application/json", json.dumps(data).encode())

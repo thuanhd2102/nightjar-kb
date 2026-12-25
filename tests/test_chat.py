@@ -10,10 +10,13 @@ import pytest
 from chat import RateLimiter, make_handler
 
 
+DONE = {"type": "done", "answer": "Answer", "id": "id-1"}
+
+
 @pytest.fixture
 def server():
     assistant = MagicMock()
-    assistant.ask.return_value = ("Answer", "id-1")
+    assistant.stream.side_effect = lambda *_: iter([{"type": "text", "text": "Ans"}, DONE])
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(assistant, RateLimiter(per_minute=2, per_day=100)))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield assistant, f"http://127.0.0.1:{httpd.server_port}"
@@ -25,22 +28,23 @@ def post(url, data, content_type="application/json"):
     request = Request(f"{url}/api/chat", json.dumps(data).encode(), {"Content-Type": content_type})
     try:
         with urlopen(request) as response:
-            return response.status, json.load(response)
+            return response.status, [json.loads(line) for line in response]
     except HTTPError as error:
         return error.code, json.load(error)
 
 
 def test_answers_and_continues_the_conversation(server):
     assistant, url = server
-    assert post(url, {"question": " Hi ", "previous_id": "id-0"}) == (200, {"answer": "Answer", "id": "id-1"})
-    assistant.ask.assert_called_once_with("Hi", "id-0")
+    status, events = post(url, {"question": " Hi ", "previous_id": "id-0"})
+    assert (status, events) == (200, [{"type": "text", "text": "Ans"}, DONE])
+    assistant.stream.assert_called_once_with("Hi", "id-0")
 
 
 @pytest.mark.parametrize("body", [{}, [], {"question": " "}, {"question": 5}, {"question": "x" * 1001}])
 def test_rejects_bad_questions(server, body):
     assistant, url = server
     assert post(url, body)[0] == 400
-    assistant.ask.assert_not_called()
+    assistant.stream.assert_not_called()
 
 
 def test_rejects_non_json_requests(server):
@@ -50,7 +54,7 @@ def test_rejects_non_json_requests(server):
 def test_refuses_too_many_questions(server):
     assistant, url = server
     assert [post(url, {"question": "Hi"})[0] for _ in range(3)] == [200, 200, 429]
-    assert assistant.ask.call_count == 2
+    assert assistant.stream.call_count == 2
 
 
 def test_limits_reset_over_time():
@@ -64,8 +68,14 @@ def test_limits_reset_over_time():
     assert limiter.check("c") is None
 
 
+def failing_stream():
+    yield {"type": "text", "text": "Ans"}
+    raise RuntimeError("secret detail")
+
+
 def test_hides_error_details(server):
     assistant, url = server
-    assistant.ask.side_effect = RuntimeError("secret detail")
-    status, data = post(url, {"question": "Hi"})
-    assert status == 502 and "secret" not in data["error"]
+    assistant.stream.side_effect = lambda *_: failing_stream()
+    _, events = post(url, {"question": "Hi"})
+    assert [e["type"] for e in events] == ["text", "error"]
+    assert "secret" not in events[1]["error"]

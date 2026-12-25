@@ -1,7 +1,10 @@
 """Answer questions from the knowledge base with the OptiBot system prompt."""
 import logging
 import os
+import queue
 import re
+import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from kb.cache import AnswerCache
@@ -10,9 +13,11 @@ from kb.store import KnowledgeBase, make_client
 log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = Path(__file__).parent.parent / "system_prompt.txt"
-# (model, thinking level, timeout in seconds). The second one steps in when the first is
+# (model, thinking level, longest silence in seconds). The second one steps in when the first is
 # overloaded, which is quicker than waiting for retries.
-MODELS = [("gemini-3.1-flash-lite", "low", 20), ("gemini-3.5-flash-lite", "high", 40)]
+MODELS = [("gemini-3.1-flash-lite", "low", 10), ("gemini-3.5-flash-lite", "high", 30)]
+# Gemini announces each step it starts; these are the ones worth showing.
+STATUSES = {"file_search_call": "searching", "file_search_result": "reading"}
 
 GREETING = re.compile(r"(hi|hello|hey|hi there|hello there|good (morning|afternoon|evening))( optibot)?[\s!.,]*", re.I)
 GREETING_REPLY = "Hello! I'm OptiBot, the OptiSigns support bot. What do you need help with?"
@@ -28,37 +33,88 @@ class Assistant:
         self.cache = AnswerCache(os.getenv("REDIS_URL"), version)
 
     def ask(self, question: str, previous_id: str | None = None) -> tuple[str, str | None]:
-        """Return the answer and an id that lets the next question continue the chat."""
+        """Return the whole answer and an id that lets the next question continue the chat."""
+        for event in self.stream(question, previous_id):
+            if event["type"] == "done":
+                return event["answer"], event["id"]
+        raise RuntimeError("no answer")
+
+    def stream(self, question: str, previous_id: str | None = None) -> Iterator[dict]:
+        """Yield progress as it happens: status, text and restart events, then one done event."""
         if GREETING.fullmatch(question.strip()):
-            return GREETING_REPLY, previous_id  # No search needed, so answer at once.
+            yield _done(GREETING_REPLY, previous_id)  # No search needed, so answer at once.
+            return
         # A follow-up depends on the chat before it, so only opening questions are cached.
         cached = None if previous_id else self.cache.get(question)
         if cached:
-            return cached
-        for model, thinking, timeout in MODELS:
+            yield _done(*cached)
+            return
+        for model, thinking, silence in MODELS:
             try:
-                answer, answer_id = self._generate(question, previous_id, model, thinking, timeout)
-                if not previous_id:
-                    self.cache.set(question, answer, answer_id)
-                return answer, answer_id
+                for event in self._generate(question, previous_id, model, thinking, silence):
+                    if event["type"] == "done" and not previous_id:
+                        self.cache.set(question, event["answer"], event["id"])
+                    yield event
+                return
             except Exception as error:
                 log.warning("%s failed: %s", model, error)
+                yield {"type": "restart"}  # Drop any partial text before the next model starts.
         raise RuntimeError("no model could answer")
 
-    def _generate(self, question, previous_id, model, thinking, timeout) -> tuple[str, str]:
+    def _generate(self, question, previous_id, model, thinking, silence) -> Iterator[dict]:
         extra = {"previous_interaction_id": previous_id} if previous_id else {}
-        interaction = self.client.interactions.create(
+        events = _stop_when_silent(lambda: self.client.interactions.create(
             model=model,
             generation_config={"thinking_level": thinking},
             system_instruction=SYSTEM_PROMPT.read_text(encoding="utf-8"),
             input=question,
             tools=[{"type": "file_search", "file_search_store_names": [self.store.store_id]}],
-            timeout=timeout,
+            timeout=90,
+            stream=True,
+            automatic_continuation=False,  # Hidden reconnects would delay the second model.
             **extra,
-        )
-        if not interaction.output_text:
-            raise RuntimeError("empty answer")
-        return with_citations(interaction.output_text), interaction.id
+        ), silence)
+        answer = ""
+        for event in events:
+            if event.event_type == "step.start" and event.step.type in STATUSES:
+                yield {"type": "status", "status": STATUSES[event.step.type]}
+            elif event.event_type == "step.delta" and event.delta.type == "text":
+                answer += event.delta.text
+                yield {"type": "text", "text": event.delta.text}
+            elif event.event_type == "interaction.completed" and answer:
+                yield _done(with_citations(answer), event.interaction.id)
+                return
+        raise RuntimeError("the answer was empty or cut off")
+
+
+def _stop_when_silent(start: Callable[[], Iterator], seconds: float) -> Iterator:
+    """Pass events on, but raise when none arrives for this long. The SDK's own timeout does
+    not reliably end a stalled stream, so it is read in a thread that can be left behind."""
+    events = queue.Queue()
+
+    def read():
+        try:
+            for event in start():
+                events.put((event, None))
+            events.put((None, None))
+        except Exception as error:
+            events.put((None, error))
+
+    threading.Thread(target=read, daemon=True).start()
+    while True:
+        try:
+            event, error = events.get(timeout=seconds)
+        except queue.Empty:
+            raise TimeoutError(f"nothing received for {seconds}s") from None
+        if error:
+            raise error
+        if event is None:
+            return
+        yield event
+
+
+def _done(answer: str, answer_id: str | None) -> dict:
+    return {"type": "done", "answer": answer, "id": answer_id}
 
 
 def with_citations(answer: str) -> str:

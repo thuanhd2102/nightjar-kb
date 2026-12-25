@@ -59,8 +59,8 @@
 </form>
 <script>
 const SAMPLES = ["How do I add a YouTube video?", "How do I pair a new screen?", "How do I split my screen into zones?"];
-const STAGES = [[0, "Searching the help center"], [3, "Reading the articles"], [6, "Writing the answer"],
-                [15, "Still working on it"], [40, "This is taking longer than usual"]];
+// Sent by the server when Gemini really starts the step.
+const STATUS = { searching: "Searching the help center", reading: "Reading the articles" };
 const $ = (id) => document.getElementById(id);
 const log = $("log"), box = $("question"), send = $("send");
 let previousId = null, chat = 0;
@@ -108,13 +108,18 @@ function add(kind, html) {
   return row;
 }
 
-// Shows moving dots and a message that changes with the waiting time.
-function addThinking() {
-  const row = add("bot", '<div class="pending"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="stage"></span></div>');
-  const stage = row.querySelector(".stage");
-  stage.textContent = STAGES[0][1];
-  const timers = STAGES.slice(1).map(([seconds, text]) => setTimeout(() => { stage.textContent = text; }, seconds * 1000));
-  return () => { timers.forEach(clearTimeout); row.remove(); };
+const THINKING = '<div class="pending"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="stage">Waiting for the AI</span></div>';
+
+async function* readLines(response) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const lines = (buffer + value).split("\n");
+    buffer = lines.pop();
+    for (const line of lines) yield JSON.parse(line);
+  }
 }
 
 function reset() {
@@ -143,26 +148,42 @@ async function ask(question) {
   send.disabled = true;
   log.querySelector(".samples")?.remove();
   add("user", escapeHtml(question));
-  const stopThinking = addThinking();
-  let kind = "bot", html;
+  const row = add("bot", THINKING);
+  row.setAttribute("aria-busy", "true"); // Screen readers wait for the finished answer.
+  const message = row.querySelector(".msg");
+  let text = "", finished = false;
   try {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question, previous_id: previousId }),
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error);
-    if (current !== chat) return stopThinking();
-    previousId = data.id;
-    html = render(data.answer);
+    if (!response.ok) throw new Error((await response.json()).error);
+    for await (const event of readLines(response)) {
+      if (current !== chat) return;
+      if (event.type === "status" && !text) {
+        message.querySelector(".stage").textContent = STATUS[event.status];
+      } else if (event.type === "text") {
+        text += event.text;
+        message.innerHTML = render(text);
+      } else if (event.type === "restart") {
+        text = "";
+        message.innerHTML = THINKING;
+      } else if (event.type === "done") {
+        previousId = event.id;
+        message.innerHTML = render(event.answer);
+        finished = true;
+      } else if (event.type === "error") {
+        throw new Error(event.error);
+      }
+    }
+    if (!finished) throw new Error("The connection was cut off. Please try again.");
   } catch (error) {
-    kind = "error";
-    html = escapeHtml(error instanceof TypeError ? "Cannot reach the chat server. Is chat.py running?" : error.message);
+    if (current !== chat) return;
+    row.className = "row error";
+    message.textContent = error instanceof TypeError ? "Cannot reach the chat server. Please try again." : error.message;
   }
-  stopThinking();
-  if (current !== chat) return;
-  add(kind, html);
+  row.removeAttribute("aria-busy");
   send.disabled = false;
   box.focus({ preventScroll: true });
 }
