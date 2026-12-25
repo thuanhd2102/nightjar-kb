@@ -32,7 +32,13 @@
   .msg > :last-child { margin-bottom: 0; }
   .msg code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: .92em; }
   a { color: var(--brand); }
-  .pending { color: var(--muted); }
+  .pending { color: var(--muted); display: flex; align-items: center; gap: 12px; }
+  .dots { display: flex; gap: 5px; }
+  .dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--brand); animation: think 1.2s ease-in-out infinite; }
+  .dots i:nth-child(2) { animation-delay: .15s; }
+  .dots i:nth-child(3) { animation-delay: .3s; }
+  @keyframes think { 0%, 60%, 100% { opacity: .3; transform: none; } 30% { opacity: 1; transform: translateY(-5px); } }
+  @media (prefers-reduced-motion: reduce) { .dots i { animation: none; opacity: .6; } }
   form { display: flex; gap: 10px; padding: 14px 20px 20px; align-items: flex-end; }
   textarea { flex: 1; font: inherit; color: inherit; background: var(--card); padding: 11px 14px;
              border: 1px solid #a9b8bd; border-radius: 8px; resize: none; max-height: 160px; }
@@ -53,6 +59,8 @@
 </form>
 <script>
 const SAMPLES = ["How do I add a YouTube video?", "How do I pair a new screen?", "How do I split my screen into zones?"];
+const STAGES = [[0, "Searching the help center"], [3, "Reading the articles"], [6, "Writing the answer"],
+                [15, "Still working on it"], [40, "This is taking longer than usual"]];
 const $ = (id) => document.getElementById(id);
 const log = $("log"), box = $("question"), send = $("send");
 let previousId = null, chat = 0;
@@ -100,6 +108,15 @@ function add(kind, html) {
   return row;
 }
 
+// Shows moving dots and a message that changes with the waiting time.
+function addThinking() {
+  const row = add("bot", '<div class="pending"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="stage"></span></div>');
+  const stage = row.querySelector(".stage");
+  stage.textContent = STAGES[0][1];
+  const timers = STAGES.slice(1).map(([seconds, text]) => setTimeout(() => { stage.textContent = text; }, seconds * 1000));
+  return () => { timers.forEach(clearTimeout); row.remove(); };
+}
+
 function reset() {
   chat++;
   previousId = null;
@@ -126,7 +143,7 @@ async function ask(question) {
   send.disabled = true;
   log.querySelector(".samples")?.remove();
   add("user", escapeHtml(question));
-  const pending = add("bot", '<span class="pending">Searching the help center…</span>');
+  const stopThinking = addThinking();
   let kind = "bot", html;
   try {
     const response = await fetch("/api/chat", {
@@ -136,15 +153,15 @@ async function ask(question) {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error);
-    if (current !== chat) return;
+    if (current !== chat) return stopThinking();
     previousId = data.id;
     html = render(data.answer);
   } catch (error) {
     kind = "error";
     html = escapeHtml(error instanceof TypeError ? "Cannot reach the chat server. Is chat.py running?" : error.message);
   }
+  stopThinking();
   if (current !== chat) return;
-  pending.remove();
   add(kind, html);
   send.disabled = false;
   box.focus({ preventScroll: true });
