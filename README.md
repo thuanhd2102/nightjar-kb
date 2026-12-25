@@ -21,12 +21,15 @@ docker run --rm main.py sh -c "pip install -q pytest && python -m pytest -q"
 
 To keep the Markdown, add `-v "$PWD/articles:/app/articles"`. Without Docker: `pip install -r requirements.txt`, set `API_KEY`, then `python main.py` (`--scrape-only` skips the upload).
 
+**Chat page:** `docker run --rm -p 127.0.0.1:8000:8000 -e HOST=0.0.0.0 --env-file .env main.py python chat.py`, then open http://localhost:8000. It has no login, so keep it local.
+
 ## How it works
 
 - **Scrape** (`kb/scraper.py`): Zendesk API, all pages. A partial scrape aborts the run.
 - **Clean** (`kb/markdown.py`): keeps headings, code, tables and links. NOTE/TIP tables become quotes, embeds become links, in-page links point at Markdown headings.
 - **Delta** (`kb/store.py`): each stored document carries its article id and SHA-256 as metadata, so the job needs no database. New hash: upload, then delete the old version. Same hash: skip. Article gone from the site: remove.
 - **Chunking**: 400 words with 80 overlap (Gemini counts words and allows at most 512). Most sections fit in one chunk, and the overlap keeps steps that cross a boundary together. The article URL is repeated under every H2 before upload, so a chunk from the middle of an article can still be cited.
+- **Answers** (`kb/assistant.py`): the required system prompt, unchanged, with Gemini 3.5 Flash-Lite and the File Search tool.
 - **Chunk count** in the log is computed from those settings, because the API does not report it.
 
 ## Daily job
@@ -36,5 +39,7 @@ GitHub Actions runs the container every day at 01:17 UTC ([workflow](.github/wor
 **Logs:** [all daily runs](../../actions/workflows/daily.yml). Each run shows added / updated / skipped in its summary and attaches the log, `last_run.json` and the scraped Markdown.
 
 ## Sample answer
+
+The local chat page, answering from the uploaded articles:
 
 ![Assistant answering "How do I add a YouTube video?" with cited URLs](docs/screenshot.png)
