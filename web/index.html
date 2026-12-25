@@ -104,9 +104,21 @@ function add(kind, html) {
   row.className = `row ${kind}`;
   row.innerHTML = `<div class="msg">${html}</div>`;
   log.append(row);
-  row.scrollIntoView({ block: "start" });
   return row;
 }
+
+// Keeps the newest text in view while it grows, unless the reader has scrolled up.
+const pane = document.querySelector("main");
+let following = true, lastTop = 0;
+const toBottom = () => { if (following) pane.scrollTop = pane.scrollHeight; };
+pane.onscroll = () => {
+  if (pane.scrollHeight - pane.scrollTop - pane.clientHeight < 20) following = true;
+  else if (pane.scrollTop < lastTop) following = false;
+  lastTop = pane.scrollTop;
+};
+const resized = new ResizeObserver(toBottom);
+resized.observe(log);
+resized.observe(pane);
 
 const THINKING = '<div class="pending"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="stage">Waiting for the AI</span></div>';
 
@@ -125,6 +137,7 @@ async function* readLines(response) {
 function reset() {
   chat++;
   previousId = null;
+  following = true;
   send.disabled = false;
   log.replaceChildren();
   add("bot", "<p>Hi, I'm OptiBot. What do you need help with?</p>");
@@ -147,6 +160,7 @@ async function ask(question) {
   const current = chat;
   send.disabled = true;
   log.querySelector(".samples")?.remove();
+  following = true;
   add("user", escapeHtml(question));
   const row = add("bot", THINKING);
   row.setAttribute("aria-busy", "true"); // Screen readers wait for the finished answer.
