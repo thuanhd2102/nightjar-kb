@@ -1,10 +1,10 @@
 # Support KB sync
 
-Scrapes a public help center (399 articles), converts it to clean Markdown, and keeps an OpenAI vector store in sync once a day. An assistant answers from that store with cited URLs.
+Scrapes a public help center (399 articles), converts it to clean Markdown, and keeps a Gemini File Search store in sync once a day. An assistant answers from that store with cited URLs.
 
 ## Setup
 
-Needs Docker and an OpenAI API key.
+Needs Docker and a free Gemini API key from [AI Studio](https://aistudio.google.com/apikey).
 
 ```
 cp .env.sample .env        # then set API_KEY
@@ -25,9 +25,9 @@ To keep the Markdown, add `-v "$PWD/articles:/app/articles"`. Without Docker: `p
 
 - **Scrape** (`kb/scraper.py`): Zendesk API, all pages. A partial scrape aborts the run.
 - **Clean** (`kb/markdown.py`): keeps headings, code, tables and links. NOTE/TIP tables become quotes, embeds become links, in-page links point at Markdown headings.
-- **Delta** (`kb/store.py`): each stored file carries its article id and SHA-256 as attributes, so the job needs no database. New hash: upload, then delete the old version. Same hash: skip. Article gone from the site: remove.
-- **Chunking**: 800 tokens with 200 overlap. Most sections fit in one chunk, and the overlap keeps steps that cross a boundary together. The article URL is repeated under every H2 before upload, so a chunk from the middle of an article can still be cited.
-- **Chunk count** in the log is computed locally from those settings, because the API does not report it.
+- **Delta** (`kb/store.py`): each stored document carries its article id and SHA-256 as metadata, so the job needs no database. New hash: upload, then delete the old version. Same hash: skip. Article gone from the site: remove.
+- **Chunking**: 400 words with 80 overlap (Gemini counts words and allows at most 512). Most sections fit in one chunk, and the overlap keeps steps that cross a boundary together. The article URL is repeated under every H2 before upload, so a chunk from the middle of an article can still be cited.
+- **Chunk count** in the log is computed from those settings, because the API does not report it.
 
 ## Daily job
 

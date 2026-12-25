@@ -1,23 +1,29 @@
-"""Keep an OpenAI vector store in sync with the scraped articles.
+"""Keep a Gemini File Search store in sync with the scraped articles.
 
-The vector store itself is the only state: each file carries its article id and content
-hash as attributes, so the job needs no database or disk between daily runs."""
+The store itself is the only state: each document carries its article id and content hash
+as metadata, so the job needs no database or disk between daily runs."""
 import hashlib
+import io
 import logging
 import math
 import re
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 
-import tiktoken
-from openai import OpenAI
+from google import genai
+from google.genai import types
 
 log = logging.getLogger(__name__)
 
-CHUNK_TOKENS = 800
-OVERLAP_TOKENS = 200
+EMBEDDING_MODEL = "models/gemini-embedding-2"
+CHUNK_WORDS = 400  # Gemini allows at most 512.
+OVERLAP_WORDS = 80
 WORKERS = 8
+POLL_SECONDS = 2
+INDEX_TIMEOUT = 600
 
 
 @dataclass(frozen=True)
@@ -30,7 +36,7 @@ class Document:
     @property
     def digest(self) -> str:
         # Chunk settings are part of the hash, so changing them re-embeds everything.
-        payload = f"{CHUNK_TOKENS}/{OVERLAP_TOKENS}\n{self.text}"
+        payload = f"{EMBEDDING_MODEL}/{CHUNK_WORDS}/{OVERLAP_WORDS}\n{self.text}"
         return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -40,7 +46,7 @@ class StoredFile:
     article_id: str | None
     digest: str | None
     completed: bool
-    created_at: int
+    created_at: datetime
 
 
 @dataclass
@@ -88,30 +94,36 @@ def plan_sync(documents: list[Document], stored: list[StoredFile]) -> Plan:
 
 
 def count_chunks(text: str) -> int:
-    """Chunks the static strategy yields; the API does not report the number itself."""
-    tokens = len(tiktoken.get_encoding("cl100k_base").encode(text, disallowed_special=()))
-    return 1 + max(0, math.ceil((tokens - CHUNK_TOKENS) / (CHUNK_TOKENS - OVERLAP_TOKENS)))
+    """Chunks the store creates. Gemini counts whitespace-separated words as tokens."""
+    return 1 + max(0, math.ceil((len(text.split()) - CHUNK_WORDS) / (CHUNK_WORDS - OVERLAP_WORDS)))
+
+
+def make_client(api_key: str) -> genai.Client:
+    # Waits add up to over a minute, long enough to outlast a per-minute quota.
+    retry = types.HttpRetryOptions(attempts=7, initial_delay=2, max_delay=60)
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(retry_options=retry))
 
 
 class KnowledgeBase:
-    def __init__(self, client: OpenAI, name: str, store_id: str | None = None):
+    def __init__(self, client: genai.Client, name: str, store_id: str | None = None):
         self.client = client
         self.store_id = store_id or self._find_or_create(name)
 
     def _find_or_create(self, name: str) -> str:
-        for store in self.client.vector_stores.list(limit=100):
-            if store.name == name:
-                return store.id
-        store = self.client.vector_stores.create(name=name)
-        log.info("Created vector store %s", store.id)
-        return store.id
+        for store in self.client.file_search_stores.list(config={"page_size": 20}):
+            if store.display_name == name:
+                return store.name
+        store = self.client.file_search_stores.create(
+            config={"display_name": name, "embedding_model": EMBEDDING_MODEL})
+        log.info("Created %s", store.name)
+        return store.name
 
     def stored_files(self) -> list[StoredFile]:
         files = []
-        for f in self.client.vector_stores.files.list(self.store_id, limit=100):
-            attributes = f.attributes or {}
-            files.append(StoredFile(f.id, attributes.get("article_id"), attributes.get("sha256"),
-                                    f.status == "completed", f.created_at))
+        for d in self.client.file_search_stores.documents.list(parent=self.store_id, config={"page_size": 20}):
+            metadata = {m.key: m.string_value for m in d.custom_metadata or []}
+            files.append(StoredFile(d.name, metadata.get("article_id"), metadata.get("sha256"),
+                                    d.state != types.DocumentState.STATE_FAILED, d.create_time))
         return files
 
     def sync(self, documents: list[Document]) -> dict[str, int]:
@@ -139,21 +151,29 @@ class KnowledgeBase:
         }
 
     def _upload(self, doc: Document) -> None:
-        file = self.client.files.create(
-            file=(f"{doc.slug}.md", doc.text.encode(), "text/markdown"), purpose="assistants")
-        result = self.client.vector_stores.files.create_and_poll(
-            vector_store_id=self.store_id,
-            file_id=file.id,
-            attributes={"article_id": doc.article_id, "sha256": doc.digest, "url": doc.url[:512]},
-            chunking_strategy={"type": "static", "static": {
-                "max_chunk_size_tokens": CHUNK_TOKENS, "chunk_overlap_tokens": OVERLAP_TOKENS}},
+        operation = self.client.file_search_stores.upload_to_file_search_store(
+            file_search_store_name=self.store_id,
+            file=io.BytesIO(doc.text.encode()),
+            config={
+                "display_name": f"{doc.slug}.md",
+                "mime_type": "text/markdown",
+                "custom_metadata": [{"key": "article_id", "string_value": doc.article_id},
+                                    {"key": "sha256", "string_value": doc.digest}],
+                "chunking_config": {"white_space_config": {
+                    "max_tokens_per_chunk": CHUNK_WORDS, "max_overlap_tokens": OVERLAP_WORDS}},
+            },
         )
-        if result.status != "completed":
-            raise RuntimeError(f"indexing {doc.slug} ended as {result.status}: {result.last_error}")
+        deadline = time.monotonic() + INDEX_TIMEOUT
+        while not operation.done:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"indexing {doc.slug} took over {INDEX_TIMEOUT}s")
+            time.sleep(POLL_SECONDS)
+            operation = self.client.operations.get(operation)
+        if operation.error:
+            raise RuntimeError(f"indexing {doc.slug} failed: {operation.error}")
 
-    def _delete(self, file_id: str) -> None:
-        self.client.vector_stores.files.delete(file_id, vector_store_id=self.store_id)
-        self.client.files.delete(file_id)
+    def _delete(self, name: str) -> None:
+        self.client.file_search_stores.documents.delete(name=name, config={"force": True})
 
 
 def _run_all(action: Callable, items: list) -> list[bool]:

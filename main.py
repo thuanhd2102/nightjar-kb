@@ -7,11 +7,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from openai import OpenAI
-
 from kb.markdown import article_to_markdown
 from kb.scraper import assign_slugs, fetch_articles
-from kb.store import Document, KnowledgeBase, with_section_urls
+from kb.store import Document, KnowledgeBase, make_client, with_section_urls
 
 ARTICLES_DIR = Path("articles")
 RUNS_DIR = Path("runs")
@@ -49,7 +47,7 @@ def main() -> int:
     for name in ("main", "kb"):
         logging.getLogger(name).setLevel(logging.INFO)
 
-    api_key = os.getenv("API_KEY") or os.getenv("OPENAI_API_KEY")
+    api_key = os.getenv("API_KEY") or os.getenv("GEMINI_API_KEY")
     if not api_key and not args.scrape_only:
         log.error("API_KEY is not set (see .env.sample)")
         return 2
@@ -58,7 +56,7 @@ def main() -> int:
     if args.scrape_only:
         return 0
 
-    store = KnowledgeBase(OpenAI(api_key=api_key, max_retries=8),
+    store = KnowledgeBase(make_client(api_key),
                           name=os.getenv("VECTOR_STORE_NAME") or "support-kb",
                           store_id=os.getenv("VECTOR_STORE_ID"))
     counts = store.sync(documents)
