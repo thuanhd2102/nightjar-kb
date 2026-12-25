@@ -4,6 +4,7 @@ import os
 import re
 from pathlib import Path
 
+from kb.cache import AnswerCache
 from kb.store import KnowledgeBase, make_client
 
 log = logging.getLogger(__name__)
@@ -23,14 +24,23 @@ class Assistant:
         self.client = make_client(os.getenv("API_KEY") or os.getenv("GEMINI_API_KEY"), attempts=1)
         self.store = KnowledgeBase(self.client, os.getenv("VECTOR_STORE_NAME") or "support-kb",
                                    os.getenv("VECTOR_STORE_ID"))
+        version = f"{self.store.store_id}{MODELS}{SYSTEM_PROMPT.read_text(encoding='utf-8')}"
+        self.cache = AnswerCache(os.getenv("REDIS_URL"), version)
 
     def ask(self, question: str, previous_id: str | None = None) -> tuple[str, str | None]:
         """Return the answer and an id that lets the next question continue the chat."""
         if GREETING.fullmatch(question.strip()):
             return GREETING_REPLY, previous_id  # No search needed, so answer at once.
+        # A follow-up depends on the chat before it, so only opening questions are cached.
+        cached = None if previous_id else self.cache.get(question)
+        if cached:
+            return cached
         for model, thinking, timeout in MODELS:
             try:
-                return self._generate(question, previous_id, model, thinking, timeout)
+                answer, answer_id = self._generate(question, previous_id, model, thinking, timeout)
+                if not previous_id:
+                    self.cache.set(question, answer, answer_id)
+                return answer, answer_id
             except Exception as error:
                 log.warning("%s failed: %s", model, error)
         raise RuntimeError("no model could answer")

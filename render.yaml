@@ -12,5 +12,17 @@ services:
     envVars:
       - key: HOST
         value: 0.0.0.0
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: nightjar-cache
+          property: connectionString
       - key: API_KEY
         sync: false # Render asks for it; the key never enters the repo.
+
+  - type: keyvalue # Redis-compatible cache for repeated questions.
+    name: nightjar-cache
+    plan: free
+    region: singapore
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: [] # Reachable only from this account's own services.

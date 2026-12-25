@@ -11,7 +11,8 @@ URL = "https://support.optisigns.com/hc/en-us/articles/1-A"
 @pytest.fixture
 def assistant():
     bot = Assistant.__new__(Assistant)  # Skip the network calls in __init__.
-    bot.client, bot.store = MagicMock(), NS(store_id="store")
+    bot.client, bot.store, bot.cache = MagicMock(), NS(store_id="store"), MagicMock()
+    bot.cache.get.return_value = None
     return bot
 
 
@@ -31,6 +32,21 @@ def test_second_model_answers_when_the_first_fails(assistant):
     calls = assistant.client.interactions.create.call_args_list
     assert calls[0].kwargs["model"] != calls[1].kwargs["model"]
     assert calls[1].kwargs["previous_interaction_id"] == "id-1"
+
+
+def test_cached_answer_skips_the_model(assistant):
+    assistant.cache.get.return_value = ("Saved", "id-9")
+    assert assistant.ask("Question") == ("Saved", "id-9")
+    assistant.client.interactions.create.assert_not_called()
+
+
+def test_only_opening_questions_are_cached(assistant):
+    assistant.client.interactions.create.return_value = NS(output_text="Yes", id="id-2")
+    assistant.ask("Follow-up", "id-1")
+    assistant.cache.get.assert_not_called()
+    assistant.cache.set.assert_not_called()
+    assistant.ask("Opening")
+    assistant.cache.set.assert_called_once_with("Opening", "Yes", "id-2")
 
 
 def test_raises_when_every_model_fails(assistant):
