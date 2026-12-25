@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from chat import RateLimiter, make_handler
-
+from kb.assistant import Busy
 
 DONE = {"type": "done", "answer": "Answer", "id": "id-1"}
 
@@ -79,3 +79,15 @@ def test_hides_error_details(server):
     _, events = post(url, {"question": "Hi"})
     assert [e["type"] for e in events] == ["text", "error"]
     assert "secret" not in events[1]["error"]
+
+
+def test_tells_visitors_when_the_quota_is_used_up(server):
+    assistant, url = server
+    assistant.stream.side_effect = lambda *_: busy_stream()
+    _, events = post(url, {"question": "Hi"})
+    assert events[0]["type"] == "error" and "in a minute" in events[0]["error"]
+
+
+def busy_stream():
+    raise Busy
+    yield
