@@ -29,7 +29,7 @@ To keep the Markdown, add `-v "$PWD/articles:/app/articles"`. Without Docker: `p
 - **Clean** (`kb/markdown.py`): keeps headings, code, tables and links. NOTE/TIP tables become quotes, embeds become links, in-page links point at Markdown headings.
 - **Delta** (`kb/store.py`): each stored document carries its article id and SHA-256 as metadata, so the job needs no database. New hash: upload, then delete the old version. Same hash: skip. Article gone from the site: remove.
 - **Chunking**: 400 words with 80 overlap (Gemini counts words and allows at most 512). Most sections fit in one chunk, and the overlap keeps steps that cross a boundary together. The article URL is repeated under every H2 before upload, so a chunk from the middle of an article can still be cited.
-- **Answers** (`kb/assistant.py`): the required system prompt, unchanged, with Gemini 3.1 Flash-Lite and File Search. Gemini 3.5 Flash-Lite takes over when it is overloaded or silent. The chat page streams the answer as it is written. Repeated opening questions come from Redis for 12 hours (optional, `REDIS_URL`).
+- **Answers** (`kb/assistant.py`): the required system prompt, unchanged, with Gemini 3.5 Flash-Lite and File Search. Gemini 3.1 Flash-Lite takes over when it is overloaded or silent. The chat page streams the answer as it is written. Repeated opening questions come from Redis for 12 hours (optional, `REDIS_URL`).
 - **Chunk count** in the log is computed from those settings, because the API does not report it.
 
 ## Daily job

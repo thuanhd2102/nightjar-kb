@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 SYSTEM_PROMPT = Path(__file__).parent.parent / "system_prompt.txt"
 # (model, thinking level, longest silence in seconds). The second one steps in when the first is
 # overloaded, which is quicker than waiting for retries.
-MODELS = [("gemini-3.1-flash-lite", "low", 10), ("gemini-3.5-flash-lite", "high", 30)]
+MODELS = [("gemini-3.5-flash-lite", "high", 10), ("gemini-3.1-flash-lite", "low", 30)]
 # Gemini's free tier allows 15 requests a minute per model; stay a little below it.
 CALLS_PER_MINUTE = 12
 # Gemini announces each step it starts; these are the ones worth showing.
