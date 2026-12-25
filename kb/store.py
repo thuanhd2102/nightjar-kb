@@ -98,9 +98,9 @@ def count_chunks(text: str) -> int:
     return 1 + max(0, math.ceil((len(text.split()) - CHUNK_WORDS) / (CHUNK_WORDS - OVERLAP_WORDS)))
 
 
-def make_client(api_key: str) -> genai.Client:
-    # Waits add up to over a minute, long enough to outlast a per-minute quota.
-    retry = types.HttpRetryOptions(attempts=7, initial_delay=2, max_delay=60)
+def make_client(api_key: str, attempts: int = 7) -> genai.Client:
+    # Seven attempts wait over a minute in total, long enough to outlast a per-minute quota.
+    retry = types.HttpRetryOptions(attempts=attempts, initial_delay=2, max_delay=60)
     return genai.Client(api_key=api_key, http_options=types.HttpOptions(retry_options=retry))
 
 
