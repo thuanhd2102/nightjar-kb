@@ -8,7 +8,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from kb.assistant import Assistant
+from kb.assistant import Assistant, Busy
 
 PAGE = Path(__file__).parent / "web" / "index.html"
 MAX_QUESTION = 1000
@@ -89,6 +89,8 @@ def make_handler(assistant, limiter: RateLimiter) -> type[BaseHTTPRequestHandler
                     self._line(event)
             except ConnectionError:
                 pass  # The visitor closed the page.
+            except Busy:
+                self._line({"type": "error", "error": "Many people are asking right now. Please try again in a minute."})
             except Exception:
                 log.exception("Question failed")
                 self._line({"type": "error", "error": "The assistant could not answer. Please try again."})

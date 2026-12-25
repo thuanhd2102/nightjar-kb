@@ -21,7 +21,7 @@ docker run --rm main.py sh -c "pip install -q pytest && python -m pytest -q"
 
 To keep the Markdown, add `-v "$PWD/articles:/app/articles"`. Without Docker: `pip install -r requirements.txt`, set `API_KEY`, then `python main.py` (`--scrape-only` skips the upload).
 
-**Chat page:** live at https://nightjar-kb.onrender.com (the first visit can take a minute to wake up). Locally: `docker run --rm -p 127.0.0.1:8000:8000 -e HOST=0.0.0.0 --env-file .env main.py python chat.py`, then open http://localhost:8000. Questions are limited to 5 per minute per visitor and 200 per day.
+**Chat page:** live at https://nightjar-kb.onrender.com (the first visit can take a minute to wake up). Locally: `docker run --rm -p 127.0.0.1:8000:8000 -e HOST=0.0.0.0 --env-file .env main.py python chat.py`, then open http://localhost:8000. Questions are limited to 5 per minute per visitor and 200 per day, and Gemini calls to 12 per minute per model.
 
 ## How it works
 

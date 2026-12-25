@@ -5,10 +5,9 @@ from unittest.mock import MagicMock
 import pytest
 
 import kb.assistant
-from kb.assistant import GREETING_REPLY, Assistant, with_citations
+from kb.assistant import GREETING_REPLY, Assistant, Busy, CallBudget, with_citations
 
 URL = "https://support.optisigns.com/hc/en-us/articles/1-A"
-
 
 
 def answer(text, answer_id):
@@ -24,6 +23,7 @@ def assistant():
     bot = Assistant.__new__(Assistant)  # Skip the network calls in __init__.
     bot.client, bot.store, bot.cache = MagicMock(), NS(store_id="store"), MagicMock()
     bot.cache.get.return_value = None
+    bot.budget = CallBudget(100)
     return bot
 
 
@@ -90,6 +90,22 @@ def test_silent_model_is_replaced(assistant, monkeypatch):
 
     assistant.client.interactions.create.side_effect = create
     assert assistant.ask("Question") == ("Yes", "fast")
+
+
+def test_full_quota_moves_to_the_second_model_then_refuses(assistant):
+    now = [0]
+    assistant.budget = CallBudget(1, clock=lambda: now[0])
+    create = assistant.client.interactions.create
+    create.side_effect = lambda **_: answer("Yes", "id")
+    assistant.ask("One")
+    assistant.ask("Two")
+    models = [call.kwargs["model"] for call in create.call_args_list]
+    assert models == [model for model, *_ in kb.assistant.MODELS]
+    with pytest.raises(Busy):
+        assistant.ask("Three")
+    assert create.call_count == 2
+    now[0] = 60
+    assert assistant.ask("Four") == ("Yes", "id")
 
 
 def test_inline_links_become_citation_lines():

@@ -4,6 +4,8 @@ import os
 import queue
 import re
 import threading
+import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -16,6 +18,8 @@ SYSTEM_PROMPT = Path(__file__).parent.parent / "system_prompt.txt"
 # (model, thinking level, longest silence in seconds). The second one steps in when the first is
 # overloaded, which is quicker than waiting for retries.
 MODELS = [("gemini-3.1-flash-lite", "low", 10), ("gemini-3.5-flash-lite", "high", 30)]
+# Gemini's free tier allows 15 requests a minute per model; stay a little below it.
+CALLS_PER_MINUTE = 12
 # Gemini announces each step it starts; these are the ones worth showing.
 STATUSES = {"file_search_call": "searching", "file_search_result": "reading"}
 
@@ -24,8 +28,32 @@ GREETING_REPLY = "Hello! I'm OptiBot, the OptiSigns support bot. What do you nee
 ARTICLE_LINK = re.compile(r"https://support\.optisigns\.com/hc/en-us/articles/[\w%-]+")
 
 
+class Busy(Exception):
+    """Every model has used up its calls for this minute."""
+
+
+class CallBudget:
+    """Counts the calls to each model over the last minute."""
+
+    def __init__(self, per_minute: int, clock=time.monotonic):
+        self.per_minute, self.clock = per_minute, clock
+        self.calls: dict[str, deque[float]] = {}
+        self.lock = threading.Lock()
+
+    def take(self, model: str) -> bool:
+        with self.lock:
+            now, calls = self.clock(), self.calls.setdefault(model, deque())
+            while calls and calls[0] <= now - 60:
+                calls.popleft()
+            if len(calls) >= self.per_minute:
+                return False
+            calls.append(now)
+            return True
+
+
 class Assistant:
     def __init__(self):
+        self.budget = CallBudget(CALLS_PER_MINUTE)
         self.client = make_client(os.getenv("API_KEY") or os.getenv("GEMINI_API_KEY"), attempts=1)
         self.store = KnowledgeBase(self.client, os.getenv("VECTOR_STORE_NAME") or "support-kb",
                                    os.getenv("VECTOR_STORE_ID"))
@@ -49,7 +77,11 @@ class Assistant:
         if cached:
             yield _done(*cached)
             return
+        tried = False
         for model, thinking, silence in MODELS:
+            if not self.budget.take(model):
+                continue  # Over its quota, so go straight to the next model.
+            tried = True
             try:
                 for event in self._generate(question, previous_id, model, thinking, silence):
                     if event["type"] == "done" and not previous_id:
@@ -59,6 +91,8 @@ class Assistant:
             except Exception as error:
                 log.warning("%s failed: %s", model, error)
                 yield {"type": "restart"}  # Drop any partial text before the next model starts.
+        if not tried:
+            raise Busy
         raise RuntimeError("no model could answer")
 
     def _generate(self, question, previous_id, model, thinking, silence) -> Iterator[dict]:
