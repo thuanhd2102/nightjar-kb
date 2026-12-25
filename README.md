@@ -21,7 +21,7 @@ docker run --rm main.py sh -c "pip install -q pytest && python -m pytest -q"
 
 To keep the Markdown, add `-v "$PWD/articles:/app/articles"`. Without Docker: `pip install -r requirements.txt`, set `API_KEY`, then `python main.py` (`--scrape-only` skips the upload).
 
-**Chat page:** `docker run --rm -p 127.0.0.1:8000:8000 -e HOST=0.0.0.0 --env-file .env main.py python chat.py`, then open http://localhost:8000. `render.yaml` deploys the same page to Render. Questions are limited to 5 per minute per visitor and 200 per day.
+**Chat page:** live at https://nightjar-kb.onrender.com (the first visit can take a minute to wake up). Locally: `docker run --rm -p 127.0.0.1:8000:8000 -e HOST=0.0.0.0 --env-file .env main.py python chat.py`, then open http://localhost:8000. Questions are limited to 5 per minute per visitor and 200 per day.
 
 ## How it works
 
@@ -37,6 +37,10 @@ To keep the Markdown, add `-v "$PWD/articles:/app/articles"`. Without Docker: `p
 GitHub Actions runs the container every day at 01:17 UTC ([workflow](.github/workflows/daily.yml)). It needs one repository secret, `API_KEY`.
 
 **Logs:** [all daily runs](../../actions/workflows/daily.yml). Each run shows added / updated / skipped in its summary and attaches the log, `last_run.json` and the scraped Markdown.
+
+## Development
+
+Work on `dev`. Merging `dev` into `main` runs the tests, then Render deploys the chat page (`render.yaml`).
 
 ## Sample answer
 
