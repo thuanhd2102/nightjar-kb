@@ -1,4 +1,4 @@
-name: Tests
+name: Test and deploy
 
 on:
   push:
@@ -19,3 +19,20 @@ jobs:
           python-version: "3.13"
       - run: pip install -r requirements.txt pytest
       - run: python -m pytest -q
+
+  deploy:
+    needs: tests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ask Render to deploy this commit
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "::warning::RENDER_DEPLOY_HOOK is not set, so nothing was deployed."
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 60 --output /dev/null --request POST "$HOOK&ref=$GITHUB_SHA"
+          echo "Render accepted the deploy of $GITHUB_SHA"

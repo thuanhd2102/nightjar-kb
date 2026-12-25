@@ -40,7 +40,7 @@ GitHub Actions runs the container every day at 01:17 UTC ([workflow](.github/wor
 
 ## Development
 
-Work on `dev`. Merging `dev` into `main` runs the tests, then Render deploys the chat page (`render.yaml`).
+Work on `dev`. Merging `dev` into `main` runs the tests, then GitHub Actions asks Render to deploy the chat page (`.github/workflows/tests.yml`).
 
 ## Sample answer
 
