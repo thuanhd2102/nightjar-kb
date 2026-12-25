@@ -6,7 +6,7 @@ services:
     plan: free
     region: singapore
     branch: main
-    autoDeployTrigger: checksPass # Merging dev into main deploys once the tests pass.
+    autoDeployTrigger: "off" # GitHub Actions deploys main once the tests pass.
     dockerCommand: python chat.py
     healthCheckPath: /
     envVars:
