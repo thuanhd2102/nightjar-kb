@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OptiBot mini</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --ink: #17252b; --muted: #5a6b72; --line: #dbe3e6; --bg: #f3f6f7; --card: #fff; --brand: #0b6e63; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--bg);
+         color: var(--ink); font: 16px/1.55 system-ui, sans-serif; }
+  header, form { width: 100%; max-width: 800px; margin-inline: auto; }
+  #log > * { width: 100%; max-width: 760px; margin-inline: auto; }
+  header { padding: 18px 20px 14px; display: flex; align-items: baseline; gap: 12px; }
+  h1 { font-size: 20px; margin: 0; }
+  header p { margin: 0; color: var(--muted); font-size: 14px; flex: 1; }
+  button { font: inherit; cursor: pointer; border-radius: 8px; }
+  button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  #reset, .sample { background: var(--card); border: 1px solid var(--line); color: var(--ink); padding: 6px 12px; font-size: 14px; }
+  #reset:hover, .sample:hover { border-color: var(--brand); }
+  main { flex: 1; overflow-y: auto; border-top: 1px solid var(--line); padding: 20px; }
+  #log { display: flex; flex-direction: column; gap: 14px; }
+  .samples { display: flex; flex-wrap: wrap; gap: 8px; }
+  .row { display: flex; }
+  .row.user { justify-content: flex-end; }
+  .msg { max-width: 88%; padding: 12px 16px; border-radius: 12px; background: var(--card);
+         border: 1px solid var(--line); overflow-wrap: anywhere; }
+  .user .msg { background: var(--brand); border-color: var(--brand); color: #fff; white-space: pre-wrap; }
+  .error .msg { border-color: #b3372b; color: #8f2a20; }
+  .msg p { margin: 0 0 10px; } .msg ul, .msg ol { margin: 0 0 10px; padding-left: 22px; } .msg li { margin-bottom: 6px; }
+  .msg > :last-child { margin-bottom: 0; }
+  .msg code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: .92em; }
+  a { color: var(--brand); }
+  .pending { color: var(--muted); }
+  form { display: flex; gap: 10px; padding: 14px 20px 20px; align-items: flex-end; }
+  textarea { flex: 1; font: inherit; color: inherit; background: var(--card); padding: 11px 14px;
+             border: 1px solid #a9b8bd; border-radius: 8px; resize: none; max-height: 160px; }
+  #send { background: var(--brand); color: #fff; border: 0; padding: 12px 20px; font-weight: 600; }
+  #send:disabled { opacity: .5; cursor: default; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OptiBot mini</h1>
+  <p>Answers from the OptiSigns help center</p>
+  <button id="reset" type="button">New chat</button>
+</header>
+<main><div id="log" role="log" aria-live="polite"></div></main>
+<form>
+  <textarea id="question" rows="1" maxlength="1000" placeholder="Ask about OptiSigns" aria-label="Your question"></textarea>
+  <button id="send">Send</button>
+</form>
+<script>
+const SAMPLES = ["How do I add a YouTube video?", "How do I pair a new screen?", "How do I split my screen into zones?"];
+const $ = (id) => document.getElementById(id);
+const log = $("log"), box = $("question"), send = $("send");
+let previousId = null, chat = 0;
+
+const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// Escapes first, then allows only bold, italics, code and http(s) links.
+function inline(text) {
+  const kept = [];
+  const keep = (html) => `\u0000${kept.push(html) - 1}\u0000`;
+  const link = (url, label) => keep(`<a href="${url}" target="_blank" rel="noopener">${label}</a>`);
+  const html = escapeHtml(text)
+    .replace(/`([^`]+)`/g, (_, code) => keep(`<code>${code}</code>`))
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => link(url, label))
+    .replace(/https?:\/\/[^\s<)]+[^\s<).,]/g, (url) => link(url, url))
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^\w*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
+  return html.replace(/\u0000(\d+)\u0000/g, (_, i) => kept[i]);
+}
+
+function render(markdown) {
+  let html = "", list = "";
+  const close = () => { if (list) html += `</${list}>`; list = ""; };
+  for (const line of markdown.split("\n")) {
+    const item = line.match(/^\s*(?:([*•-])|\d+\.)\s+(.*)/);
+    if (item) {
+      const tag = item[1] ? "ul" : "ol";
+      if (list !== tag) { close(); html += `<${tag}>`; list = tag; }
+      html += `<li>${inline(item[2])}</li>`;
+    } else if (line.trim()) {
+      close();
+      html += `<p>${inline(line.replace(/^#+\s+/, ""))}</p>`;
+    }
+  }
+  close();
+  return html;
+}
+
+function add(kind, html) {
+  const row = document.createElement("div");
+  row.className = `row ${kind}`;
+  row.innerHTML = `<div class="msg">${html}</div>`;
+  log.append(row);
+  row.scrollIntoView({ block: "start" });
+  return row;
+}
+
+function reset() {
+  chat++;
+  previousId = null;
+  send.disabled = false;
+  log.replaceChildren();
+  add("bot", "<p>Hi, I'm OptiBot. What do you need help with?</p>");
+  const samples = document.createElement("div");
+  samples.className = "samples";
+  for (const text of SAMPLES) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "sample";
+    button.textContent = text;
+    button.onclick = () => ask(text);
+    samples.append(button);
+  }
+  log.append(samples);
+  box.focus();
+}
+
+async function ask(question) {
+  if (!question || send.disabled) return;
+  const current = chat;
+  send.disabled = true;
+  log.querySelector(".samples")?.remove();
+  add("user", escapeHtml(question));
+  const pending = add("bot", '<span class="pending">Searching the help center…</span>');
+  let kind = "bot", html;
+  try {
+    const response = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, previous_id: previousId }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    if (current !== chat) return;
+    previousId = data.id;
+    html = render(data.answer);
+  } catch (error) {
+    kind = "error";
+    html = escapeHtml(error instanceof TypeError ? "Cannot reach the chat server. Is chat.py running?" : error.message);
+  }
+  if (current !== chat) return;
+  pending.remove();
+  add(kind, html);
+  send.disabled = false;
+  box.focus({ preventScroll: true });
+}
+
+function submit() {
+  const question = box.value.trim();
+  if (!question || send.disabled) return;
+  box.value = "";
+  resize();
+  ask(question);
+}
+
+function resize() {
+  box.style.height = "auto";
+  box.style.height = `${box.scrollHeight + 2}px`;
+}
+
+document.querySelector("form").onsubmit = (event) => { event.preventDefault(); submit(); };
+box.oninput = resize;
+box.onkeydown = (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); }
+};
+$("reset").onclick = reset;
+reset();
+</script>
+</body>
+</html>
